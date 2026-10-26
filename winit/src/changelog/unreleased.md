@@ -43,3 +43,9 @@ changelog entry.
 - Bump MSRV from `1.86` to `1.88`.
 
 ## Unreleased
+
+### Fixed
+
+- On Windows, fix a deadlock when IME is disabled during an active composition. The input
+  method sends `WM_IME_ENDCOMPOSITION` synchronously, and its handler waited on the window
+  state lock that `request_ime_update` was still holding.
