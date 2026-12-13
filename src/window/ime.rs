@@ -24,48 +24,27 @@ pub(super) struct ImeState {
     capabilities: Option<ImeCapabilities>,
     /// What the context reported while it took a key, which [`key`] pairs with the key.
     filtered: Option<Vec<Ime>>,
-    preedit: Preedit,
-}
-
-/// The preedit as the application last heard of it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum Preedit {
-    #[default]
-    None,
-    Shown(Ime),
-    /// Just cleared, which a commit right after needn't clear again.
-    Cleared,
+    /// The preedit the application was last shown; `None` once it's cleared.
+    preedit: Option<Ime>,
 }
 
 impl ImeState {
-    /// The events that tell the application of `ime`, ordered as winit's Wayland backend orders
-    /// them: an empty preedit before each commit, and one only clears a preedit it was shown. GTK
+    /// The event that tells the application of `ime`, as winit's Wayland backend tells it: a
+    /// commit clears the preedit, and an empty preedit only clears a preedit it was shown. GTK
     /// signals some preedits twice, which the application hears of once.
-    fn events(&mut self, ime: Ime) -> Vec<Ime> {
-        let clear = Ime::Preedit(String::new(), None);
+    fn event(&mut self, ime: Ime) -> Option<Ime> {
         match &ime {
-            Ime::Preedit(text, _) if text.is_empty() => {
-                if !matches!(self.preedit, Preedit::Shown(_)) {
-                    return Vec::new();
-                }
-                self.preedit = Preedit::Cleared;
-                vec![clear]
-            }
+            Ime::Preedit(text, _) if text.is_empty() => self.preedit.take().map(|_| ime),
+            Ime::Preedit(..) if self.preedit.as_ref() == Some(&ime) => None,
             Ime::Preedit(..) => {
-                if matches!(&self.preedit, Preedit::Shown(shown) if *shown == ime) {
-                    return Vec::new();
-                }
-                self.preedit = Preedit::Shown(ime.clone());
-                vec![ime]
+                self.preedit = Some(ime.clone());
+                Some(ime)
             }
             Ime::Commit(_) => {
-                if std::mem::take(&mut self.preedit) == Preedit::Cleared {
-                    vec![ime]
-                } else {
-                    vec![clear, ime]
-                }
+                self.preedit = None;
+                Some(ime)
             }
-            _ => vec![ime],
+            _ => Some(ime),
         }
     }
 }
@@ -119,18 +98,18 @@ pub(super) fn connect(
 
 /// Tells the application of `ime`, or holds it for the key the context is taking.
 fn report(shared: &RefCell<SharedState>, window: &UnownedWindow, ime: Ime) {
-    let events = {
+    let event = {
         let mut state = window.state.lock().unwrap();
         if let Some(filtered) = state.ime.filtered.as_mut() {
             filtered.push(ime);
             return;
         }
-        state.ime.events(ime)
+        state.ime.event(ime)
     };
 
-    let mut shared = shared.borrow_mut();
-    for ime in events {
+    if let Some(ime) = event {
         shared
+            .borrow_mut()
             .events_sink
             .push_window_event(WindowEvent::Ime(ime), window.id());
     }
@@ -167,7 +146,7 @@ pub(super) fn key(
         let ime = &mut state.ime;
         ime.capabilities?;
         ime.filtered = Some(Vec::new());
-        Some((event, matches!(ime.preedit, Preedit::Shown(_))))
+        Some((event, ime.preedit.is_some()))
     });
     let Some((event, composing)) = composing else {
         return push(keyboard_input(key));
@@ -289,7 +268,7 @@ pub(super) fn disable(shared: &RefCell<SharedState>, window: &UnownedWindow) {
         context.focus_out();
         context.reset();
     }
-    window.state.lock().unwrap().ime.preedit = Preedit::None;
+    window.state.lock().unwrap().ime.preedit = None;
     shared
         .borrow_mut()
         .events_sink
